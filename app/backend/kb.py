@@ -86,10 +86,10 @@ CHUNKS: list[dict] = [
         "id": "KB-ACC-02",
         "title": "Confirming who you are",
         "text": (
-            "Before support discusses an order, a return or a refund, Bookly "
-            "emails a 6-digit code to the address on the account. The code is "
-            "valid for 10 minutes and works once. Support never says whether an "
-            "account exists for an email address."
+            "To confirm it is you, support emails a 6-digit code to the address "
+            "on your account. Type the code into the chat. It expires after 10 "
+            "minutes and works once. Support never says whether an account "
+            "exists for an email address."
         ),
     },
     {

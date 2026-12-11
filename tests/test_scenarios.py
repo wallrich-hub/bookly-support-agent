@@ -1185,3 +1185,10 @@ def test_concurrent_sessions_get_one_return_and_one_refund(agent, monkeypatch):
     assert all(r["status"] == "ok" for r in results), results
     assert len(data.RETURNS) == 1
     assert len(data.REFUNDS) == 1, "one item, one refund, however many sessions race"
+
+
+def test_return_questions_still_find_the_returns_passage():
+    from app.backend import kb
+    for q in ("What is your return policy?", "What is the return window?"):
+        assert kb.search(q)[0]["id"] == "KB-RET-01", q
+    assert kb.search("how do I verify my account")[0]["id"] == "KB-ACC-02"
