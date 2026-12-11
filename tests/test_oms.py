@@ -13,7 +13,7 @@ import json
 import httpx
 import pytest
 
-from app.backend import data
+from app.backend import data, wire
 from app.backend.oms import BooklyHttpOMS, InMemoryOMS, OmsUnavailable, set_oms
 from app.memory import Session
 from app.orchestrator import Orchestrator
@@ -143,6 +143,45 @@ def test_oms_outage_degrades_to_a_human_handoff():
     assert any(st["status"] == "error" for st in turn.trace)
     assert isinstance(turn.reply, str) and turn.reply
     assert len(data.REFUNDS) == 0
+
+
+def test_server_error_does_not_leak_base_url_into_trace():
+    """httpx puts the full request URL in str(exc). The mockapi project URL is
+    the OMS write credential, so it must not reach the trace, the model or the
+    audit log - only the status code and exception type."""
+    host = "stub.mockapi.io"
+    set_oms(stub_oms(lambda r: httpx.Response(500, text="nope")))
+    agent = Orchestrator("mock")
+    s = Session()
+    agent.handle(s, "Where's my order?")
+    turn = agent.handle(s, "rich@example.com")
+
+    calls = [c for st in turn.trace for c in st.get("calls", [])]
+    assert any(c["status"] == 500 and c["summary"] == "HTTP 500 (HTTPStatusError)"
+               for c in calls)
+    assert host not in json.dumps(turn.trace, default=str)
+    assert host not in json.dumps(s.working, default=str)
+    assert host not in json.dumps(data.AUDIT_LOG, default=str)
+    assert host not in turn.reply
+
+
+def test_server_error_on_cancel_put_does_not_leak_base_url():
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=[{
+                "id": "9", "order_id": "BK-48307", "customer_id": "cus_1001",
+                "placed_at": "2026-09-01T10:00:00+00:00", "status": "processing",
+                "total_gbp": "22.50", "items": [],
+            }])
+        raise httpx.ConnectError("boom https://stub.mockapi.io/api/v1",
+                                 request=request)
+
+    wire.begin()
+    assert stub_oms(handler).cancel_order("BK-48307") is None
+    calls = wire.drain()
+    assert calls[-1]["outcome"] == "error"
+    assert calls[-1]["summary"] == "ConnectError"
+    assert "stub.mockapi.io" not in json.dumps(calls)
 
 
 # --- the two backends agree ------------------------------------------------
