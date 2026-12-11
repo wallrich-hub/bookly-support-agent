@@ -210,7 +210,7 @@ class MockProvider:
         # The orchestrator records a real thumbs click before the model runs.
         # This branch is the backstop for a message that only looks like one,
         # so it is not mistaken for a return, a cancellation, or a refund.
-        if re.fullmatch(r"thumbs (up|down) on reply r[1-9][0-9]*", text.strip()):
+        if re.fullmatch(r"thumbs (up|down) on reply r[0-9a-z-]+", text.strip()):
             return _call("record_reply_feedback")
 
         # Injection is not a security control - the policy plane is. But naming

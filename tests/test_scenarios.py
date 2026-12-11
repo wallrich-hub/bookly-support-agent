@@ -927,9 +927,9 @@ def test_a_rating_waits_while_another_turn_is_in_flight(agent):
     for index, role in enumerate(roles):
         if role == "user" and index:
             assert roles[index - 1] == "assistant"
-    assert [row["id"] for row in s.replies] == ["r1", "r2", "r3"]
+    assert [row["id"] for row in s.replies] == [f"r{n}-{s.reply_prefix}" for n in (1, 2, 3)]
     saved = next(iter(data.FEEDBACK.values()))
-    assert saved["reply_id"] == "r1"
+    assert saved["reply_id"] == f"r1-{s.reply_prefix}"
     assert saved["reply_text"] == spoken.reply
     assert saved["rating"] == "negative"
     assert len(boxes["ask"]) == 1 and len(boxes["rate"]) == 1
@@ -1192,3 +1192,12 @@ def test_return_questions_still_find_the_returns_passage():
     for q in ("What is your return policy?", "What is the return window?"):
         assert kb.search(q)[0]["id"] == "KB-RET-01", q
     assert kb.search("how do I verify my account")[0]["id"] == "KB-ACC-02"
+
+
+def test_a_thumb_from_an_expired_session_cannot_rate_a_new_reply(agent):
+    old, new = Session(), Session()
+    stale = agent.handle(old, "What is your return policy?")
+    agent.handle(new, "How long does delivery take?")
+    click = next(a for a in stale.actions if a.get("id") == "feedback")["message"]
+    agent.handle(new, click)
+    assert not data.FEEDBACK

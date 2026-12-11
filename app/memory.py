@@ -48,6 +48,9 @@ class Session:
     # Assistant replies this session has actually sent, in order. A thumbs
     # click names one of these ids; the text stored here is what support reads.
     replies: list[dict[str, str]] = field(default_factory=list)
+    # Reply ids carry this, so a thumb left on screen from an expired session
+    # cannot name a reply in the session that replaced it.
+    reply_prefix: str = field(default_factory=lambda: secrets.token_hex(4), repr=False)
     # The Cancel offer still on screen. A rating repeats it; a later typed
     # message replaces this list with whatever that turn allows.
     offered_actions: list[dict[str, Any]] = field(default_factory=list)
@@ -81,7 +84,7 @@ class Session:
 
     def remember_reply(self, text: str) -> str:
         """Keep the exact text the customer was shown, under a server-issued id."""
-        reply_id = f"r{len(self.replies) + 1}"
+        reply_id = f"r{len(self.replies) + 1}-{self.reply_prefix}"
         self.replies.append({"id": reply_id, "text": text})
         return reply_id
 

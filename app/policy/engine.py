@@ -301,7 +301,7 @@ def evaluate_cancel(order: dict, customer_id: str) -> Decision:
     )
 
 
-_FEEDBACK_CLICK = re.compile(r"^Thumbs (up|down) on reply (r[1-9][0-9]*)$")
+_FEEDBACK_CLICK = re.compile(r"^Thumbs (up|down) on reply (r[1-9][0-9]*-[0-9a-f]{8})$")
 
 
 def feedback_message(reply_id: str, rating: str) -> str:
