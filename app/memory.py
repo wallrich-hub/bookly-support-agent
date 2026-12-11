@@ -133,6 +133,12 @@ def _expire(now: float) -> None:
         SESSIONS.pop(sid, None)
 
 
+def end_session(session_id: str | None) -> None:
+    """Forget a session, so its verified identity cannot be resumed."""
+    with _SESSIONS_LOCK:
+        SESSIONS.pop(session_id or "", None)
+
+
 def get_session(session_id: str | None) -> Session:
     """The live session for this id, or a new one with a fresh id.
 

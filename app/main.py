@@ -18,7 +18,7 @@ _load_env()   # before any module reads os.environ
 from .backend import bookly_api as api  # noqa: E402
 from .backend import data  # noqa: E402
 from .backend.payments import get_gateway
-from .memory import SESSIONS, get_session
+from .memory import SESSIONS, end_session, get_session
 from .orchestrator import Orchestrator
 
 app = FastAPI(title="Bookly Support Agent", version="1.0")
@@ -32,6 +32,9 @@ _PRIVATE_KEYS = frozenset({"session_id", "email"})
 
 class ChatRequest(BaseModel):
     message: str
+    # Set by a page that has not chatted yet: a new tab is a new conversation,
+    # even though the browser still sends the old cookie.
+    new_conversation: bool = False
 
 
 # Pydantic and FastAPI evaluate these annotations at runtime, so they must be
@@ -77,7 +80,11 @@ def health():
 def chat(req: ChatRequest, request: Request, response: Response):
     # The session id travels only in an HttpOnly cookie, so page script and
     # request bodies never see it, and an unknown id cannot resume a session.
-    session = get_session(request.cookies.get(SESSION_COOKIE))
+    cookie = request.cookies.get(SESSION_COOKIE)
+    if req.new_conversation:
+        end_session(cookie)
+        cookie = None
+    session = get_session(cookie)
     turn = agent.handle(session, req.message)
     response.set_cookie(
         SESSION_COOKIE, session.session_id, httponly=True, samesite="strict",

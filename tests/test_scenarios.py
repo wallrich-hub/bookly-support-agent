@@ -1201,3 +1201,21 @@ def test_a_thumb_from_an_expired_session_cannot_rate_a_new_reply(agent):
     click = next(a for a in stale.actions if a.get("id") == "feedback")["message"]
     agent.handle(new, click)
     assert not data.FEEDBACK
+
+
+def test_a_new_tab_starts_a_new_conversation_despite_the_cookie():
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    client = TestClient(fastapi_app)
+    client.post("/api/chat", json={"message": "I want to return my order", "new_conversation": True})
+    client.post("/api/chat", json={"message": "rich@example.com"})
+    signed = client.post("/api/chat", json={"message": latest_code("rich@example.com")}).json()
+    assert signed["verified"].get("customer_id") == "cus_1001"
+    old_cookie = client.cookies.get("bookly_session")
+
+    fresh = client.post("/api/chat", json={"message": "Where is my order?",
+                                           "new_conversation": True}).json()
+    assert not fresh["verified"].get("customer_id")
+    assert client.cookies.get("bookly_session") != old_cookie
+    from app.memory import SESSIONS
+    assert old_cookie not in SESSIONS

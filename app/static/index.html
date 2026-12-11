@@ -287,6 +287,8 @@ let turnNo = 0, httpCalls = 0;
 // One /api/chat at a time. Thumbs stay on older replies; without this a
 // click can POST while a follow-up is still in flight.
 let sending = false;
+// This page shows an empty chat, so its first message starts a new session.
+let freshPage = true;
 
 function holdFeedback(){
   document.querySelectorAll('.feedback-btn').forEach(b=>{
@@ -392,8 +394,9 @@ async function sendMessage(msg, display){
       headers:{'Content-Type':'application/json'},
       // The session rides in an HttpOnly cookie the server sets.
       credentials:'same-origin',
-      body:JSON.stringify({message:msg})});
+      body:JSON.stringify({message:msg, new_conversation:freshPage})});
     const data=await r.json();
+    if(r.ok) freshPage=false;
     thinking.textContent=data.reply;
     let anchor=thinking;
     if(data.citations && data.citations.length){
