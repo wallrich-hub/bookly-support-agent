@@ -849,3 +849,64 @@ def test_a_rating_waits_while_another_turn_is_in_flight(agent):
     assert saved["reply_text"] == spoken.reply
     assert saved["rating"] == "negative"
     assert len(boxes["ask"]) == 1 and len(boxes["rate"]) == 1
+
+
+def test_refunds_issued_here_count_toward_the_abuse_threshold(agent, monkeypatch):
+    """The 90-day count is the stored count plus refunds this agent issued.
+
+    cus_1001 starts at zero. Three automatic return refunds take them to the
+    threshold, so the fourth return needs a specialist, even in a new session.
+    """
+    assert data.CUSTOMERS["cus_1001"]["refund_count_90d"] == 0
+    orders = []
+    for n in range(4):
+        order_id = f"BK-9900{n}"
+        sku = f"97800000000{n:02d}"
+        monkeypatch.setitem(data.ORDERS, order_id, {
+            "order_id": order_id,
+            "customer_id": "cus_1001",
+            "placed_at": data.days_ago(12),
+            "status": "delivered",
+            "delivered_at": data.days_ago(8),
+            "total_gbp": 9.99,
+            "tracking_id": None,
+            "items": [{"sku": sku, "title": f"Book {n}", "qty": 1, "price_gbp": 9.99}],
+        })
+        orders.append((order_id, sku))
+
+    s = _rich()
+    for order_id, sku in orders[:3]:
+        res = agent.registry.execute(
+            "create_return", {"order_id": order_id, "sku": sku, "reason": "unwanted"}, s)
+        assert res["status"] == "ok" and res["refund"], order_id
+    assert len(data.REFUNDS) == 3
+
+    order_id, sku = orders[2]
+    retry = agent.registry.execute(
+        "create_return", {"order_id": order_id, "sku": sku, "reason": "unwanted"}, s)
+    assert retry["status"] == "ok" and retry["refund"], "a retry replays the third refund"
+    assert len(data.REFUNDS) == 3
+
+    fresh = _rich()
+    order_id, sku = orders[3]
+    check = agent.registry.execute(
+        "check_return_eligibility", {"order_id": order_id, "sku": sku}, fresh)
+    assert check["decision"]["code"] == "refund_pattern_review"
+    assert check["decision"]["facts"]["refund_count_90d"] == 3
+
+    blocked = agent.registry.execute(
+        "create_return", {"order_id": order_id, "sku": sku, "reason": "unwanted"}, fresh)
+    assert blocked["status"] == "blocked"
+    assert blocked["decision"]["code"] == "refund_pattern_review"
+    assert len(data.REFUNDS) == 3, "the fourth refund must not move money"
+    assert data.CUSTOMERS["cus_1001"]["refund_count_90d"] == 0, "seed record untouched"
+
+
+def test_cancellation_refunds_do_not_count_toward_the_abuse_threshold(agent):
+    s = _rich()
+    offer = agent.handle(s, "Please cancel my order")
+    agent.handle(s, offer.actions[0]["message"])
+    assert len(data.REFUNDS) == 1
+    check = agent.registry.execute(
+        "check_return_eligibility", {"order_id": "BK-47110", "sku": "9780099540946"}, s)
+    assert check["decision"]["code"] == "eligible_auto"
