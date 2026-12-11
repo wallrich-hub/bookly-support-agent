@@ -1,4 +1,4 @@
-"""The ten tools the model is allowed to call.
+"""The eleven tools the model is allowed to call.
 
 Note the asymmetry with app/backend/bookly_api.py. The Bookly systems expose
 generic CRUD; the model gets a narrower, intent-shaped surface:
@@ -6,7 +6,7 @@ generic CRUD; the model gets a narrower, intent-shaped surface:
   * there is no `issue_refund(amount)` the model can name a number to - the
     amount comes from the policy engine
   * there is no customer lookup by id - identity is resolved once, from an
-    email, and then pinned in verified memory
+    email AND the one-time code sent to it, and then pinned in verified memory
   * `check_return_eligibility` is a tool so the model can ASK the policy
     engine, and structurally cannot BE the policy engine
 
@@ -71,17 +71,54 @@ def delivery_line(status: str, delivered_at: str | None, shipment: dict | None) 
     return None
 
 
+_CODE_SENT_PROMPT = (
+    "Tell them: if there is a Bookly account on that address, a 6-digit code "
+    "has just been emailed to it and is valid for 10 minutes. Ask them to type "
+    "the code here. Never say whether an account exists. Identity is NOT "
+    "verified until verify_customer_code succeeds."
+)
+
+
 def _identify_customer(session, email: str) -> dict[str, Any]:
-    res = api.get_customer_by_email(email)
-    if not res["ok"]:
+    """Start verification for an address. Never pins identity by itself.
+
+    Knowing an email is not proof of owning it. This sends a one-time code to
+    the account's address and remembers which address this chat asked about;
+    verify_customer_code is the only thing that writes customer_id.
+    """
+    addr = email.strip().lower()
+    if session.verified.get("customer_id") and session.verified.get("email", "").lower() == addr:
+        return {"status": "ok", "already_verified": True,
+                "customer": {"name": session.verified.get("customer_name"),
+                             "tier": session.verified.get("tier")}}
+    # A new address starts over: nothing established for the last one carries.
+    session.verified.clear()
+    session.profile = {}
+    session.pending_identity = addr
+    api.send_verification_code(addr)
+    return {"status": "code_sent", "prompt": _CODE_SENT_PROMPT}
+
+
+def _verify_customer_code(session, code: str) -> dict[str, Any]:
+    addr = session.pending_identity
+    if not addr:
         return {
-            "status": "not_found",
-            "prompt": (
-                "No account on that email. Ask them to double-check it, or to try "
-                "the address on the order confirmation. Do not guess."
-            ),
+            "status": "need_slot",
+            "missing": ["email"],
+            "prompt": "No code has been sent in this chat. Ask for the email address on the account.",
         }
+    res = api.check_verification_code(addr, code)
+    if not res["ok"]:
+        if res["error"]["code"] == "code_mismatch":
+            prompt = ("That code did not match. Ask them to check the most recent "
+                      "email and type the 6-digit code again. Never say whether an account exists.")
+        else:
+            session.pending_identity = None
+            prompt = ("That code can no longer be used. Ask for the email address "
+                      "on the account again so a new code can be sent.")
+        return {"status": "invalid_code", "prompt": prompt}
     customer = res["data"]
+    session.pending_identity = None
     session.verify(customer_id=customer["customer_id"], customer_name=customer["name"],
                    tier=customer["tier"], email=customer["email"])
     session.profile = customer
@@ -174,8 +211,8 @@ def _check_return_eligibility(session, order_id: str, sku: str) -> dict[str, Any
     decision = engine.evaluate_return(order, session.profile, sku)
     session.verify(
         eligibility_code=decision.code,
-        eligibility_order=order_id,
-        eligibility_sku=sku,
+        eligibility_order=order["order_id"],
+        eligibility_sku=decision.facts.get("sku", sku),
         refund_amount_gbp=decision.facts.get("refund_amount_gbp"),
     )
     # A tool that fails should teach the model how to succeed next time.
@@ -222,14 +259,15 @@ def _create_return(session, order_id: str, sku: str, reason: str) -> dict[str, A
             "prompt": "Blocked by policy. Explain why; offer a human if requires_human is true.",
         }
 
-    ret = api.create_return(order_id, sku, reason)["data"]
+    # Key the return on the matched order line, never the caller's spelling.
+    ret = api.create_return(order["order_id"], decision.facts["sku"], reason)["data"]
     refund_amount = decision.facts.get("refund_amount_gbp", 0.0)
 
     auth = engine.authorise_refund(decision.code, refund_amount)
     payload = {"status": "ok", "rma": ret["rma"], "label_url": ret["label_url"],
                "return_status": ret["status"]}
     if auth.allowed:
-        res = api.issue_refund(order_id, refund_amount, ret["rma"],
+        res = api.issue_refund(order["order_id"], refund_amount, ret["rma"],
                                payment_intent_id=order.get("payment_intent_id"))
         if not res["ok"]:
             # The return exists, the money did not move. Say exactly that. The
@@ -528,12 +566,24 @@ def build_registry() -> Registry:
 
     r.register(Tool(
         name="identify_customer",
-        description=("Resolve who you are speaking to from their email address. Must be "
-                     "called before any order, return, cancellation or refund tool."),
+        description=("Start identity verification from the customer's email address: "
+                     "emails a 6-digit code to the account. This does NOT verify them. "
+                     "Must be followed by verify_customer_code before any order, return, "
+                     "cancellation or refund tool."),
         parameters={"type": "object", "properties": {
             "email": {"type": "string", "description": "Email address on the account."}},
             "required": ["email"]},
-        handler=_identify_customer, required_slots=["email"],
+        handler=_identify_customer, required_slots=["email"], side_effecting=True,
+    ))
+
+    r.register(Tool(
+        name="verify_customer_code",
+        description=("Check the 6-digit code the customer typed from the email "
+                     "identify_customer sent. Identity is established only when this succeeds."),
+        parameters={"type": "object", "properties": {
+            "code": {"type": "string", "description": "The 6-digit code, as typed."}},
+            "required": ["code"]},
+        handler=_verify_customer_code, required_slots=["code"],
     ))
 
     r.register(Tool(

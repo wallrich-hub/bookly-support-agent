@@ -56,7 +56,11 @@ RULES = """HOW YOU WORK
 
 10. Thumbs up and thumbs down are added by the system under every reply. You
     cannot record, hide, change, or invent a rating. A thumbs click is not a
-    refund or a cancellation."""
+    refund or a cancellation.
+
+11. An email address alone proves nothing. identify_customer only sends a
+    one-time code; the customer is verified when verify_customer_code
+    succeeds, and not before. Do not reveal whether a code was really sent."""
 
 
 def system_prompt(session) -> str:

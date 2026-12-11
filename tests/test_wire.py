@@ -15,6 +15,7 @@ from app.backend.payments import set_gateway
 from app.memory import Session
 from app.orchestrator import Orchestrator
 from tests.test_payments import refund_response, stub_stripe
+from tests.identity import latest_code, sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -86,11 +87,14 @@ def test_every_trace_step_carries_the_calls_it_made():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "Where's my order?")
-    turn = agent.handle(s, "rich@example.com")
+    first = agent.handle(s, "rich@example.com")
+    turn = agent.handle(s, latest_code("rich@example.com"))
 
+    sent = {st["tool"]: st for st in first.trace}
+    assert sent["identify_customer"]["calls"], "a tool with no calls tells you nothing"
+    assert sent["identify_customer"]["calls"][0]["system"] == "oms:memory"
     steps = {st["tool"]: st for st in turn.trace}
-    assert steps["identify_customer"]["calls"], "a tool with no calls tells you nothing"
-    assert steps["identify_customer"]["calls"][0]["system"] == "oms:memory"
+    assert steps["verify_customer_code"]["calls"][0]["system"] == "oms:memory"
     assert steps["list_my_orders"]["calls"][0]["summary"] == "4 orders"
 
 
@@ -99,7 +103,7 @@ def test_calls_are_scoped_to_the_tool_that_made_them():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     turn = agent.handle(s, "BK-47110")
 
     by_tool = {st["tool"]: st["calls"] for st in turn.trace}
@@ -114,7 +118,7 @@ def test_stripe_call_appears_in_the_trace_with_amount_and_idempotency_key():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     turn = agent.handle(s, "yes")
 
@@ -135,7 +139,7 @@ def test_a_failed_call_is_still_traced():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     turn = agent.handle(s, "yes")
 
@@ -152,7 +156,7 @@ def test_wire_log_is_not_sent_to_the_model():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "Where's my order?")
-    turn = agent.handle(s, "rich@example.com")
+    turn = sign_in(agent, s, "rich@example.com")
 
     assert turn.trace[0]["calls"], "the trace still has them"
     tool_msgs = [m for m in s.working if m["role"] == "tool"]

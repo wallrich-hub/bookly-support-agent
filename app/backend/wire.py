@@ -39,6 +39,23 @@ def drain() -> list[dict[str, Any]]:
     return calls
 
 
+def mark() -> int:
+    """Position in the capture, for a later conceal()."""
+    calls = _CALLS.get()
+    return len(calls) if calls is not None else 0
+
+
+def conceal(since: int, summary: str) -> None:
+    """Replace what calls since `since` found with a fixed summary.
+
+    For lookups whose answer must not reach a screen, e.g. whether an email
+    has an account. The call itself stays on the record.
+    """
+    for call in (_CALLS.get() or [])[since:]:
+        call["summary"] = summary
+        call["status"] = None
+
+
 def _record(entry: dict[str, Any]) -> None:
     calls = _CALLS.get()
     if calls is not None:

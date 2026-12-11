@@ -20,6 +20,7 @@ from app.backend.payments import (LedgerGateway, PaymentError, StripeGateway,
                                   set_gateway)
 from app.memory import Session
 from app.orchestrator import Orchestrator
+from tests.identity import sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -195,7 +196,7 @@ def test_agent_issues_a_real_stripe_refund():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, it was damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     turn = agent.handle(s, "yes please")
 
@@ -217,7 +218,7 @@ def test_payment_failure_never_promises_money_to_the_customer():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, it was damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     turn = agent.handle(s, "yes please")
 
@@ -242,7 +243,7 @@ def test_double_confirmation_refunds_once():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     agent.handle(s, "yes")
     agent.handle(s, "yes")
@@ -357,7 +358,7 @@ def test_an_oms_carried_payment_flows_all_the_way_through(monkeypatch):
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     agent.handle(s, "yes")
 

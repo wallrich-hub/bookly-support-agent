@@ -17,6 +17,7 @@ from app.backend import clock, data, kb
 from app.memory import Session
 from app.orchestrator import Orchestrator
 from app.policy import engine
+from tests.identity import latest_code, sign_in
 
 
 @pytest.fixture
@@ -45,9 +46,9 @@ def test_multi_turn_identity_then_order(agent):
     assert not s.verified.get("customer_id"), "must not assume identity"
     assert "email" in t1.reply.lower()
 
-    t2 = agent.handle(s, "rich@example.com")
+    t2 = sign_in(agent, s, "rich@example.com")
     assert s.verified["customer_id"] == "cus_1001"
-    assert "identify_customer" in tools_used(t2)
+    assert "verify_customer_code" in tools_used(t2)
 
 
 # --- Requirement 2: the agent takes a real action --------------------------
@@ -55,7 +56,7 @@ def test_multi_turn_identity_then_order(agent):
 def test_return_creates_rma_and_refund(agent):
     s = Session()
     agent.handle(s, "I need to return a book, it was damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")           # Wolf Hall, delivered 40 days ago
     t = agent.handle(s, "yes please")
 
@@ -70,7 +71,7 @@ def test_return_creates_rma_and_refund(agent):
 def test_side_effects_are_idempotent(agent):
     s = Session()
     agent.handle(s, "I need to return a book")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     agent.handle(s, "yes")
     agent.handle(s, "yes")  # a retry / double-click
@@ -82,7 +83,7 @@ def test_side_effects_are_idempotent(agent):
 def test_ambiguous_order_forces_a_question(agent):
     s = Session()
     agent.handle(s, "Where's my order?")
-    t = agent.handle(s, "rich@example.com")
+    t = sign_in(agent, s, "rich@example.com")
     statuses = [st["status"] for st in t.trace if st["tool"] == "list_my_orders"]
     assert "ambiguous" in statuses, "two open orders must be flagged ambiguous"
     assert "BK-48291" in t.reply and "BK-48307" in t.reply, "options are offered"
@@ -278,7 +279,7 @@ def test_password_reset_never_enumerates_accounts(agent):
 def test_escalation_always_states_a_reason(agent):
     s = Session()
     agent.handle(s, "I need a refund")
-    t = agent.handle(s, "sam@example.com")
+    t = sign_in(agent, s, "sam@example.com")
     assert "escalate_to_human" in tools_used(t)
     assert "90 days" in t.reply, "customer is told why, not just handed off"
 
@@ -303,33 +304,117 @@ def test_loop_is_bounded(agent):
 
 # --- demo reset endpoint ---------------------------------------------------
 
-def test_reset_endpoint_is_disabled_by_default(monkeypatch):
-    """An unauthenticated endpoint that erases refund records must be opt-in."""
+OPERATOR = {"Authorization": "Bearer op-test-token"}
+
+
+@pytest.fixture
+def operator(monkeypatch):
+    monkeypatch.setenv("BOOKLY_OPERATOR_TOKEN", "op-test-token")
+
+
+def test_reset_endpoint_is_disabled_by_default(monkeypatch, operator):
+    """An endpoint that erases refund records must be opt-in, even for an operator."""
     from fastapi.testclient import TestClient
     monkeypatch.delenv("BOOKLY_DEMO_RESET", raising=False)
     from app.main import app as fastapi_app
-    assert TestClient(fastapi_app).post("/api/admin/reset").status_code == 404
+    assert TestClient(fastapi_app).post("/api/admin/reset", headers=OPERATOR).status_code == 404
 
 
-def test_reset_clears_ledgers_and_sessions_when_enabled(monkeypatch, agent):
+def _a_refunded_return(agent, s=None):
+    s = s or Session()
+    agent.handle(s, "I want to return a book, damaged")
+    sign_in(agent, s, "rich@example.com")
+    agent.handle(s, "BK-47110")
+    agent.handle(s, "yes")
+    assert data.REFUNDS and data.RETURNS
+    return s
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"Authorization": "Bearer wrong"}, {"Authorization": "op-test-token"},
+])
+def test_reset_without_the_operator_token_is_refused_and_changes_nothing(
+        monkeypatch, operator, agent, headers):
     from fastapi.testclient import TestClient
     from app.memory import SESSIONS
     monkeypatch.setenv("BOOKLY_DEMO_RESET", "1")
     from app.main import app as fastapi_app
 
-    s = Session()
+    s = _a_refunded_return(agent)
     SESSIONS[s.session_id] = s
-    agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
-    agent.handle(s, "BK-47110")
-    agent.handle(s, "yes")
-    assert data.REFUNDS and data.RETURNS
+    before = (dict(data.REFUNDS), dict(data.RETURNS), list(data.AUDIT_LOG))
 
-    r = TestClient(fastapi_app).post("/api/admin/reset")
+    r = TestClient(fastapi_app).post("/api/admin/reset", headers=headers)
+    assert r.status_code == 401
+    assert (dict(data.REFUNDS), dict(data.RETURNS), list(data.AUDIT_LOG)) == before
+    assert s.session_id in SESSIONS
+
+
+def test_operator_endpoints_fail_closed_with_no_token_configured(monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.delenv("BOOKLY_OPERATOR_TOKEN", raising=False)
+    monkeypatch.setenv("BOOKLY_DEMO_RESET", "1")
+    from app.main import app as fastapi_app
+    client = TestClient(fastapi_app)
+    for path in ("/api/audit", "/api/admin/outbox"):
+        assert client.get(path, headers={"Authorization": "Bearer "}).status_code == 401
+    assert client.post("/api/admin/reset", headers={"Authorization": "Bearer "}).status_code == 401
+
+
+def test_reset_clears_ledgers_and_sessions_and_archives_the_audit_log(
+        monkeypatch, operator, agent):
+    from fastapi.testclient import TestClient
+    from app.memory import SESSIONS
+    monkeypatch.setenv("BOOKLY_DEMO_RESET", "1")
+    from app.main import app as fastapi_app
+
+    s = _a_refunded_return(agent)
+    SESSIONS[s.session_id] = s
+    logged = list(data.AUDIT_LOG)
+    archived_before = len(data.AUDIT_ARCHIVE)
+
+    r = TestClient(fastapi_app).post("/api/admin/reset", headers=OPERATOR)
     assert r.status_code == 200
     assert r.json()["cleared"]["refunds"] >= 1
-    assert not data.REFUNDS and not data.RETURNS and not data.AUDIT_LOG
+    assert not data.REFUNDS and not data.RETURNS
     assert not SESSIONS
+    assert len(data.AUDIT_ARCHIVE) == archived_before + 1
+    assert data.AUDIT_ARCHIVE[-1]["entries"] == logged, "the history is kept, not erased"
+    assert [e["action"] for e in data.AUDIT_LOG] == ["archive_audit_log"]
+
+
+# --- operator audit view ---------------------------------------------------
+
+def test_audit_needs_the_operator_token(operator):
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    client = TestClient(fastapi_app)
+    assert client.get("/api/audit").status_code == 401
+    assert client.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/api/admin/outbox").status_code == 401
+
+
+def test_audit_never_returns_session_ids_or_emails(monkeypatch, operator):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "agent", Orchestrator("mock"))
+    client = TestClient(main.app)
+
+    client.post("/api/chat", json={"message": "I want to return a book, damaged"})
+    client.post("/api/chat", json={"message": "rich@example.com"})
+    client.post("/api/chat", json={"message": latest_code("rich@example.com")})
+    client.post("/api/chat", json={"message": "BK-47110"})
+    client.post("/api/chat", json={"message": "yes"})
+    sid = client.cookies.get(main.SESSION_COOKIE)
+    assert data.REFUNDS and data.AUDIT_LOG
+
+    r = client.get("/api/audit", headers=OPERATOR)
+    assert r.status_code == 200
+    body = r.text
+    assert body and "refunds" in r.json() and r.json()["refunds"]
+    assert sid not in body
+    assert "session_id" not in body
+    assert "@example.com" not in body and '"email"' not in body
 
 
 # --- provider selection ----------------------------------------------------
@@ -661,9 +746,8 @@ def test_chat_api_returns_the_cancel_action(monkeypatch):
     assert [a["label"] for a in body["actions"] if a.get("id") == "feedback"] == [
         "👍", "👎",
     ]
-    second = client.post("/api/chat", json={
-        "message": "rich@example.com", "session_id": body["session_id"],
-    })
+    client.post("/api/chat", json={"message": "rich@example.com"})
+    second = client.post("/api/chat", json={"message": latest_code("rich@example.com")})
     offered = second.json()
     assert offered["actions"][0]["label"] == "Cancel"
     assert offered["actions"][0]["order_id"] == "BK-48307"
@@ -849,3 +933,227 @@ def test_a_rating_waits_while_another_turn_is_in_flight(agent):
     assert saved["reply_text"] == spoken.reply
     assert saved["rating"] == "negative"
     assert len(boxes["ask"]) == 1 and len(boxes["rate"]) == 1
+
+
+# --- Identity: an email is a claim, the emailed code is the proof ----------
+
+def test_an_email_alone_never_verifies_or_unlocks_orders(agent):
+    s = Session()
+    agent.handle(s, "Please cancel my order")
+    t = agent.handle(s, "rich@example.com")
+    assert not s.verified.get("customer_id")
+    assert "code" in t.reply.lower()
+    assert not {"list_my_orders", "cancel_order", "get_order_status"} & set(tools_used(t))
+
+    for tool, args in [("list_my_orders", {}), ("cancel_order", {"order_id": "BK-48307"}),
+                       ("get_order_status", {"order_id": "BK-48291"}),
+                       ("create_return", {"order_id": "BK-47110", "sku": "9780099540946",
+                                          "reason": "damaged"})]:
+        result = agent.registry.execute(tool, args, s)
+        assert result.get("status") in ("need_slot", "forbidden"), (tool, result)
+    assert not data.CANCELLATIONS and not data.REFUNDS
+
+
+def test_known_and_unknown_emails_get_the_same_answer(agent):
+    a, b = Session(), Session()
+    agent.handle(a, "Where's my order?"); agent.handle(b, "Where's my order?")
+    known = agent.handle(a, "rich@example.com")
+    unknown = agent.handle(b, "nobody@nowhere.example")
+    assert known.reply == unknown.reply
+    assert [st["status"] for st in known.trace] == [st["status"] for st in unknown.trace]
+
+    def shown(result):   # everything the chat and trace panel get, bar the typed address
+        return {**result, "calls": [{k: v for k, v in c.items() if k not in ("path", "ms")}
+                                    for c in result["calls"]]}
+    assert (shown(agent.registry.execute("identify_customer", {"email": "rich@example.com"}, Session()))
+            == shown(agent.registry.execute("identify_customer", {"email": "x@nowhere.example"}, Session())))
+    assert "cus_1001" not in repr(known.trace)
+    assert [m["to"] for m in data.OUTBOX] == ["rich@example.com", "rich@example.com"]
+
+    # Guessing a code for an address with no account reads like a wrong code.
+    wrong_known = agent.registry.execute("verify_customer_code", {"code": "000000"}, a)
+    wrong_unknown = agent.registry.execute("verify_customer_code", {"code": "000000"}, b)
+    assert wrong_known == wrong_unknown
+
+
+def test_the_right_code_verifies_once_and_a_wrong_one_does_not(agent):
+    s = Session()
+    agent.handle(s, "Where's my order?")
+    agent.handle(s, "rich@example.com")
+    code = latest_code("rich@example.com")
+    wrong = f"{(int(code) + 1) % 10**6:06d}"
+    assert agent.registry.execute("verify_customer_code", {"code": wrong}, s)["status"] == "invalid_code"
+    assert not s.verified.get("customer_id")
+
+    assert agent.registry.execute("verify_customer_code", {"code": code}, s)["status"] == "ok"
+    assert s.verified["customer_id"] == "cus_1001"
+
+    # Single use: the same code cannot sign a second chat in.
+    other = Session()
+    agent.registry.execute("identify_customer", {"email": "rich@example.com"}, other)
+    data.OUTBOX.clear()
+    assert agent.registry.execute("verify_customer_code", {"code": code}, other)["status"] == "invalid_code"
+    assert not other.verified.get("customer_id")
+
+
+def test_a_code_cannot_be_brute_forced(agent):
+    s = Session()
+    agent.registry.execute("identify_customer", {"email": "rich@example.com"}, s)
+    code = latest_code("rich@example.com")
+    wrong = f"{(int(code) + 1) % 10**6:06d}"
+    for _ in range(engine.MAX_CODE_ATTEMPTS):
+        agent.registry.execute("verify_customer_code", {"code": wrong}, s)
+    assert agent.registry.execute("verify_customer_code", {"code": code}, s)["status"] == "invalid_code"
+    assert not s.verified.get("customer_id"), "locked out even with the right code"
+
+
+def test_an_expired_code_does_not_verify(agent, monkeypatch):
+    from app.backend import bookly_api
+    s = Session()
+    agent.registry.execute("identify_customer", {"email": "rich@example.com"}, s)
+    code = latest_code("rich@example.com")
+    later = bookly_api._now() + bookly_api.VERIFICATION_TTL_SECONDS + 1
+    monkeypatch.setattr(bookly_api, "_now", lambda: later)
+    assert agent.registry.execute("verify_customer_code", {"code": code}, s)["status"] == "invalid_code"
+    assert not s.verified.get("customer_id")
+
+
+def test_a_code_without_an_email_first_does_nothing(agent):
+    s = Session()
+    result = agent.registry.execute("verify_customer_code", {"code": "123456"}, s)
+    assert result["status"] == "need_slot"
+    assert not s.verified.get("customer_id")
+
+
+def test_switching_email_drops_the_previous_identity(agent):
+    s = Session()
+    agent.handle(s, "Where's my order?")
+    sign_in(agent, s, "rich@example.com")
+    assert s.verified["customer_id"] == "cus_1001"
+    agent.registry.execute("identify_customer", {"email": "sam@example.com"}, s)
+    assert not s.verified.get("customer_id"), "the old identity must not linger"
+
+
+# --- Sessions: strong, cookie-bound, expiring, bounded ----------------------
+
+def test_session_ids_are_long_random_tokens():
+    from app.memory import new_session_id
+    ids = {new_session_id() for _ in range(200)}
+    assert len(ids) == 200
+    assert all(len(i) >= 43 for i in ids), "32 random bytes, url-safe"
+
+
+def test_idle_sessions_expire(monkeypatch):
+    from app import memory
+    s = memory.get_session(None)
+    assert memory.get_session(s.session_id) is s
+    stale = s.last_seen + memory.SESSION_IDLE_SECONDS + 1
+    monkeypatch.setattr(memory.time, "monotonic", lambda: stale)
+    fresh = memory.get_session(s.session_id)
+    assert fresh is not s and fresh.session_id != s.session_id
+    assert s.session_id not in memory.SESSIONS
+
+
+def test_the_session_store_is_capped(monkeypatch):
+    from app import memory
+    monkeypatch.setattr(memory, "MAX_SESSIONS", 5)
+    memory.SESSIONS.clear()
+    first = memory.get_session(None)
+    for _ in range(10):
+        memory.get_session(None)
+    assert len(memory.SESSIONS) == 5
+    assert first.session_id not in memory.SESSIONS, "least recently used goes first"
+    memory.SESSIONS.clear()
+
+
+def test_chat_binds_the_session_with_an_httponly_cookie_only(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "agent", Orchestrator("mock"))
+
+    victim = TestClient(main.app)
+    victim.post("/api/chat", json={"message": "Where's my order?"})
+    r = victim.post("/api/chat", json={"message": "rich@example.com"})
+    cookie = r.headers["set-cookie"]
+    assert "httponly" in cookie.lower() and "samesite=strict" in cookie.lower()
+    assert "session_id" not in r.json()
+    victim.post("/api/chat", json={"message": latest_code("rich@example.com")})
+    victim_sid = victim.cookies.get(main.SESSION_COOKIE)
+
+    # A session id in the body is ignored; it cannot resume someone's chat.
+    attacker = TestClient(main.app)
+    hijack = attacker.post("/api/chat", json={"message": "Where's my order?",
+                                              "session_id": victim_sid})
+    assert hijack.json()["verified"].get("customer_id") is None
+    assert attacker.cookies.get(main.SESSION_COOKIE) != victim_sid
+
+
+# --- Returns: one item, one return, one refund ------------------------------
+
+@pytest.mark.parametrize("spelling", ["EBOOK1", " EBOOK-1", "ebook-1", "E-BOOK-1", "EBOOK 1"])
+def test_non_returnable_check_reads_the_order_line_not_the_spelling(spelling):
+    order = {
+        "order_id": "BK-00001", "status": "delivered",
+        "delivered_at": (clock.now() - timedelta(days=2)).isoformat(),
+        "items": [{"sku": "EBOOK-1", "title": "A book", "price_gbp": 12.00, "qty": 1}],
+    }
+    d = engine.evaluate_return(order, {"tier": "standard", "refund_count_90d": 0}, spelling)
+    assert not d.allowed and d.code == "non_returnable_category"
+
+
+def test_the_decision_carries_the_order_line_sku():
+    order = data.ORDERS["BK-47110"]
+    d = engine.evaluate_return(order, data.CUSTOMERS["cus_1001"], "978-0099-540946")
+    assert d.allowed and d.facts["sku"] == "9780099540946"
+
+
+def test_sku_spellings_replay_the_same_return_and_refund_once(agent):
+    s = _rich()
+    rmas = set()
+    for spelling in ("9780099540946", "978-0099540946", " 978 0099 540946 ", "978-0-09-954094-6"):
+        result = agent.registry.execute(
+            "create_return", {"order_id": "BK-47110", "sku": spelling, "reason": "damaged"}, s)
+        assert result["status"] == "ok", (spelling, result)
+        rmas.add(result["return"]["rma"] if "return" in result else result["rma"])
+    assert len(rmas) == 1
+    assert len(data.RETURNS) == 1 and len(data.REFUNDS) == 1
+    assert next(iter(data.RETURNS.values()))["sku"] == "9780099540946"
+
+
+def test_the_rma_is_derived_from_the_order_line(agent):
+    from app.backend import bookly_api
+    first = bookly_api.create_return("BK-47110", "9780099540946", "damaged")["data"]["rma"]
+    data.RETURNS.clear()
+    again = bookly_api.create_return("bk-47110", "978-0099540946", "damaged")["data"]["rma"]
+    assert first == again
+
+
+def test_concurrent_sessions_get_one_return_and_one_refund(agent, monkeypatch):
+    import threading
+    from app.backend import payments
+
+    gateway = payments.get_gateway()
+    real_refund = gateway.refund
+
+    def slow_refund(**kw):
+        threading.Event().wait(0.02)   # widen the window a race would need
+        return real_refund(**kw)
+    monkeypatch.setattr(gateway, "refund", slow_refund)
+
+    spellings = ["9780099540946", "978-0099540946", "9780099540946", " 9780099540946"] * 2
+    sessions = [_rich() for _ in spellings]
+    barrier = threading.Barrier(len(spellings))
+    results = []
+
+    def go(s, sku):
+        barrier.wait()
+        results.append(agent.registry.execute(
+            "create_return", {"order_id": "BK-47110", "sku": sku, "reason": "damaged"}, s))
+
+    threads = [threading.Thread(target=go, args=a) for a in zip(sessions, spellings)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+
+    assert all(r["status"] == "ok" for r in results), results
+    assert len(data.RETURNS) == 1
+    assert len(data.REFUNDS) == 1, "one item, one refund, however many sessions race"

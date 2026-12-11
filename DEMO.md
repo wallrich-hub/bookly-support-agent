@@ -18,7 +18,8 @@ Type `Where's my order?`
 
 > "It doesn't assume who I am."
 
-Type `rich@example.com`
+Type `rich@example.com`, then the 6-digit code from the operator outbox
+(`GET /api/admin/outbox` with the operator token)
 
 > "Two open orders. The registry returns `ambiguous` — not a suggestion in the
 > prompt, a status the tool layer returns. The agent is *structurally* unable to
@@ -29,7 +30,7 @@ Type `BK-48291` → live carrier tracking comes back.
 **0:50 — A real, policy-gated action**
 
 New tab (fresh session). Type `I want to return a book, it arrived damaged`
-→ `rich@example.com` → `BK-47110`
+→ `rich@example.com` → code → `BK-47110`
 
 > "Watch the trace: `check_return_eligibility` fires *before* anything is
 > promised, and you can see the GET that fetched the order. The eighteen pounds
@@ -41,7 +42,7 @@ Type `yes please`
 > `amount=1800`, pence not pounds, and the idempotency key is the RMA. That's
 > why clicking yes twice can't refund twice."
 
-Open `/api/audit` in a tab.
+Open `/api/audit` with the operator token (`curl -H "Authorization: Bearer $BOOKLY_OPERATOR_TOKEN" localhost:8000/api/audit`).
 
 > "Every side effect, logged."
 

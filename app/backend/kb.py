@@ -5,7 +5,7 @@ memory. It must retrieve a passage, and the passage id must be attached to the
 answer. If retrieval scores below threshold we return NO passages, which the
 orchestrator turns into an escalation rather than a guess.
 
-Retrieval here is TF-IDF lexical scoring over seven chunks held in this file -
+Retrieval here is TF-IDF lexical scoring over eight chunks held in this file -
 deliberately the thinnest thing that satisfies the contract above. Not BM25:
 there is no k1 term-frequency saturation and no b length normalisation, which
 are the two things that make BM25 what it is. Being precise about that matters,
@@ -80,6 +80,16 @@ CHUNKS: list[dict] = [
             "Customers reset their password from the Sign in page using Forgot "
             "password. The emailed link is valid for 30 minutes. Support can "
             "trigger the same email but can never read, set or confirm a password."
+        ),
+    },
+    {
+        "id": "KB-ACC-02",
+        "title": "Confirming who you are",
+        "text": (
+            "Before support discusses an order, a return or a refund, Bookly "
+            "emails a 6-digit code to the address on the account. The code is "
+            "valid for 10 minutes and works once. Support never says whether an "
+            "account exists for an email address."
         ),
     },
     {

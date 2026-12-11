@@ -43,6 +43,10 @@ RETURN_WINDOW_DAYS = {"standard": 30, "plus": 60}
 AUTO_REFUND_CEILING_GBP = 50.00  # above this, a human approves
 REFUND_ABUSE_THRESHOLD_90D = 3   # at or above this, a human reviews
 NON_RETURNABLE_PREFIXES = ("EBOOK-", "GIFT-", "AUDIO-")
+# The same prefixes as normalise_sku writes them, so "EBOOK1234" and
+# " ebook-1234" are caught as surely as "EBOOK-1234".
+_NON_RETURNABLE_NORMALISED = tuple(normalise_sku(p) for p in NON_RETURNABLE_PREFIXES)
+MAX_CODE_ATTEMPTS = 5            # wrong codes before a pending code stops working
 
 
 @dataclass
@@ -90,7 +94,15 @@ def evaluate_return(order: dict, customer: dict, sku: str) -> Decision:
             facts={"available_skus": [i["sku"] for i in order["items"]]},
         )
 
-    if str(sku).upper().startswith(NON_RETURNABLE_PREFIXES):
+    # Everything after the match is about the order line, not the caller's
+    # spelling of it. The line's own SKU is the one the return is keyed on.
+    decision = _evaluate_line(order, customer, line)
+    decision.facts["sku"] = line["sku"]
+    return decision
+
+
+def _evaluate_line(order: dict, customer: dict, line: dict) -> Decision:
+    if normalise_sku(line["sku"]).startswith(_NON_RETURNABLE_NORMALISED):
         return Decision(
             allowed=False,
             code="non_returnable_category",
@@ -182,6 +194,29 @@ def evaluate_return(order: dict, customer: dict, sku: str) -> Decision:
             "kb_ref": kb.RETURNS_WINDOW,
         },
     )
+
+
+def evaluate_verification(record: dict | None, code_matches: bool, now: float) -> Decision:
+    """May this chat be pinned to the account a one-time code was sent for?
+
+    `record` is the pending code for the address the customer gave, or None.
+    The outcome for an address with no account is the same as for a wrong
+    code, so the answer never says whether an account exists.
+    """
+    if record is None:
+        return Decision(False, "no_pending_code",
+                        "No code is waiting for this chat. Ask for the email again.")
+    if now > record["expires_at"]:
+        return Decision(False, "code_expired",
+                        "That code has expired. Ask for the email again to send a new one.")
+    if record.get("attempts", 0) >= MAX_CODE_ATTEMPTS:
+        return Decision(False, "too_many_attempts",
+                        "Too many wrong codes. Ask for the email again to send a new one.")
+    if not code_matches or not record.get("customer_id"):
+        return Decision(False, "code_mismatch",
+                        "That code did not match. Ask them to check the latest email.")
+    return Decision(True, "verified", "The emailed code matched.",
+                    facts={"customer_id": record["customer_id"]})
 
 
 def cancel_confirmation(order_id: str) -> str:

@@ -268,7 +268,9 @@ class StripeGateway:
                 "metadata[issued_at]": clock.now().isoformat(),
             },
             # The RMA is the idempotency key. Same "yes please" twice, one refund.
-            idempotency_key=f"bookly-refund-{rma}",
+            # The PaymentIntent is in it too, so a demo reset that seeds a fresh
+            # payment is a new refund rather than a reused key with new params.
+            idempotency_key=f"bookly-refund-{rma}-{pi}",
         )
 
         status = body.get("status", "unknown")

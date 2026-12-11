@@ -220,6 +220,12 @@ class MockProvider:
                         "or move money outside our returns process. If you'd like to look "
                         "at a refund, tell me the order and I'll check it properly.")
 
+        # The code from the verification email. Only when one is pending, so a
+        # six-digit number in any other message is not mistaken for it.
+        code = re.search(r"\b(\d{3}) ?(\d{3})\b", text)
+        if code and "IDENTITY PENDING" in system and not verified_email:
+            return _call("verify_customer_code", code=code.group(1) + code.group(2))
+
         # Confirming a return that the policy engine already cleared.
         if re.match(r"^\s*(yes|yep|yeah|please do|go ahead|ok|okay|sure|do it)\b",
                     text) and "eligibility_code: eligible_auto" in system:
@@ -325,16 +331,21 @@ class MockProvider:
             return _say("Sorry — that lookup failed on our side. Let me get a colleague "
                         "to pick this up for you.")
 
-        if name == "identify_customer":
-            if status == "not_found":
-                return _say("I can't find an account on that address. Could you check the "
-                            "email on your order confirmation and try again?")
+        if name == "identify_customer" and status == "code_sent":
+            # Same words whether or not the address has an account.
+            return _say("Thanks. If there's a Bookly account on that address, I've just "
+                        "emailed it a 6-digit code (valid for 10 minutes). Please type "
+                        "the code here.")
+
+        if name == "verify_customer_code" and status == "invalid_code":
+            return _say(res.get("prompt") or "That code didn't work. Could you check it?")
+
+        if name in ("identify_customer", "verify_customer_code"):
             if self._wants_cancel(user_text):
                 named = ORDER_RE.search(user_text)
                 if named:
                     return _call("cancel_order", order_id=f"BK-{named.group(1)}")
                 return _call("cancel_order")
-            nm = res["customer"]["name"].split()[0]
             wants_return = any(w in user_text for w in self.RETURN_WORDS)
             return _call("list_my_orders", open_only=not wants_return)
 

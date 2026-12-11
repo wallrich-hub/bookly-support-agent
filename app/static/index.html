@@ -172,6 +172,7 @@
       <code>How long does delivery take?</code>
       <code>Do you sell audiobooks in Welsh?</code>
       <br>Test account: <code>rich@example.com</code> · abuse guardrail: <code>sam@example.com</code>
+      · the emailed code is in the operator outbox (<code>GET /api/admin/outbox</code>)
     </div>
     <form id="f">
       <input id="i" placeholder="Type a message…" autocomplete="off" autofocus>
@@ -189,7 +190,6 @@
   </aside>
 </main>
 <script>
-let sid = null;
 const log=document.getElementById('log'), traceEl=document.getElementById('trace'),
       factsEl=document.getElementById('facts'), form=document.getElementById('f'),
       input=document.getElementById('i'), btn=document.getElementById('b'),
@@ -222,9 +222,13 @@ fetch('/api/health').then(r=>r.json()).then(d=>{
 resetBtn.onclick=async()=>{
   resetBtn.disabled=true;
   try{
-    const r=await fetch('/api/admin/reset',{method:'POST'});
+    // Operator only. The token is asked for each time and never stored.
+    const token=prompt('Operator token (BOOKLY_OPERATOR_TOKEN)');
+    if(!token){ resetBtn.disabled=false; return; }
+    const r=await fetch('/api/admin/reset',{method:'POST',
+      headers:{'Authorization':'Bearer '+token}});
     if(!r.ok) throw new Error('HTTP '+r.status);
-    sid=null; turnNo=0; httpCalls=0;
+    turnNo=0; httpCalls=0;
     log.innerHTML='<div class="msg bot">Reset. Hi — I\'m the Bookly support '
       +'assistant. What can I help with?</div>';
     traceEl.innerHTML='<div class="empty">Tool calls appear here.</div>';
@@ -386,9 +390,10 @@ async function sendMessage(msg, display){
   try{
     const r=await fetch('/api/chat',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({message:msg,session_id:sid})});
+      // The session rides in an HttpOnly cookie the server sets.
+      credentials:'same-origin',
+      body:JSON.stringify({message:msg})});
     const data=await r.json();
-    sid=data.session_id;
     thinking.textContent=data.reply;
     let anchor=thinking;
     if(data.citations && data.citations.length){
