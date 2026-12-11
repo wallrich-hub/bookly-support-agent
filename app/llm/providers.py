@@ -338,7 +338,12 @@ class MockProvider:
                         "the code here.")
 
         if name == "verify_customer_code" and status == "invalid_code":
-            return _say(res.get("prompt") or "That code didn't work. Could you check it?")
+            # `prompt` is guidance for a model, not words for the customer.
+            if res.get("reason") == "mismatch":
+                return _say("That code didn't match. Please check the most recent email "
+                            "from Bookly and type the 6-digit code again.")
+            return _say("That code can't be used any more. What's the email address on "
+                        "your account? I'll send a new code.")
 
         if name in ("identify_customer", "verify_customer_code"):
             if self._wants_cancel(user_text):

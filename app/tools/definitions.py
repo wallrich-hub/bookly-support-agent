@@ -110,13 +110,15 @@ def _verify_customer_code(session, code: str) -> dict[str, Any]:
     res = api.check_verification_code(addr, code, session.session_id)
     if not res["ok"]:
         if res["error"]["code"] == "code_mismatch":
+            reason = "mismatch"
             prompt = ("That code did not match. Ask them to check the most recent "
                       "email and type the 6-digit code again. Never say whether an account exists.")
         else:
+            reason = "unusable"
             session.pending_identity = None
             prompt = ("That code can no longer be used. Ask for the email address "
                       "on the account again so a new code can be sent.")
-        return {"status": "invalid_code", "prompt": prompt}
+        return {"status": "invalid_code", "reason": reason, "prompt": prompt}
     customer = res["data"]
     session.pending_identity = None
     session.verify(customer_id=customer["customer_id"], customer_name=customer["name"],

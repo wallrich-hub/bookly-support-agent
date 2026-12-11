@@ -1222,3 +1222,14 @@ def test_a_new_tab_starts_a_new_conversation_despite_the_cookie():
     assert client.cookies.get("bookly_session") != old_cookie
     from app.memory import SESSIONS
     assert old_cookie not in SESSIONS
+
+
+def test_wrong_code_reply_is_customer_copy_not_model_instructions(agent):
+    s = Session()
+    agent.handle(s, "rich@example.com")
+    code = latest_code("rich@example.com")
+    wrong = "000000" if code != "000000" else "111111"
+    reply = agent.handle(s, wrong).reply
+    assert "didn't match" in reply
+    for leaked in ("Ask them", "Never say", "account exists"):
+        assert leaked not in reply
