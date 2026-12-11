@@ -486,7 +486,10 @@ scripts/seed_mockapi.py seed and verify a live mockapi.io project
   5 wrong tries, 5 sends per 15 minutes). The "email" is an in-process outbox;
   a real deployment swaps `send_verification_code` for a mail provider.
 - Sessions are 256-bit tokens in an HttpOnly, SameSite=Strict cookie, expire
-  after 30 idle minutes, and the store is capped (oldest evicted first).
+  after 30 idle minutes, and the store is capped (oldest evicted first). A
+  newly opened page starts a new session on its first message.
+- A sign-in code belongs to the chat that asked for it; pending codes expire
+  and are capped, so unknown addresses cannot fill memory.
 - A return is keyed on the order and the order line's own SKU, so spellings of
   one ISBN are one return, one RMA and one refund, even across sessions.
 - `NOW` is frozen at 2026-09-07 so refund windows and the demo stay deterministic.
