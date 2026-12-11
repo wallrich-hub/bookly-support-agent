@@ -200,3 +200,23 @@ def test_default_backend_is_in_memory(monkeypatch):
     set_oms(None)
     from app.backend.oms import get_oms
     assert get_oms().name == "memory"
+
+
+def test_an_http_lookup_miss_and_hit_look_the_same_in_the_trace():
+    """mockapi answers 404 for an empty filter. That must not tell whoever is
+    typing that an address has no account."""
+    def handler(request):
+        if request.url.params.get("email") == "rich@example.com":
+            return httpx.Response(200, json=[{"customer_id": "cus_1001",
+                                              "email": "rich@example.com", "name": "Rich"}])
+        return httpx.Response(404, json="Not found")
+
+    set_oms(stub_oms(handler))
+    from app.tools.definitions import build_registry
+    registry = build_registry()
+
+    def shown(email):
+        res = registry.execute("identify_customer", {"email": email}, Session())
+        return {**res, "calls": [{k: v for k, v in c.items() if k not in ("path", "ms", "params")}
+                                 for c in res["calls"]]}
+    assert shown("rich@example.com") == shown("nobody@nowhere.example")

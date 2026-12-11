@@ -50,10 +50,13 @@ def conceal(since: int, summary: str) -> None:
 
     For lookups whose answer must not reach a screen, e.g. whether an email
     has an account. The call itself stays on the record.
+    Only call it once the lookup has returned: a miss reported as an HTTP
+    404 must read the same as a hit. Failures raise and are never concealed.
     """
     for call in (_CALLS.get() or [])[since:]:
         call["summary"] = summary
         call["status"] = None
+        call["outcome"] = "ok"
 
 
 def _record(entry: dict[str, Any]) -> None:
