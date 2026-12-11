@@ -17,11 +17,14 @@ a customer's Commerce Cloud or a homegrown OMS touches one file.
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from . import data, wire
+
+log = logging.getLogger(__name__)
 
 
 def _summarise(status: int, response) -> str:
@@ -37,6 +40,18 @@ def _summarise(status: int, response) -> str:
     if isinstance(body, dict):
         return ", ".join(f"{k}={body[k]}" for k in list(body)[:3])
     return str(body)[:80]
+
+
+def _describe_error(exc: Exception) -> str:
+    """Status code and exception type only.
+
+    httpx puts the full request URL in str(exc), and the mockapi project URL
+    is the OMS write credential. This text reaches the trace panel, the audit
+    log and the model, so the URL must never be in it.
+    """
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    kind = type(exc).__name__
+    return f"HTTP {status} ({kind})" if status else kind
 
 
 class OmsUnavailable(RuntimeError):
@@ -181,10 +196,13 @@ class BooklyHttpOMS:
                     return r.json()
                 except (httpx.HTTPError, ValueError) as exc:
                     last = exc
-                    call.note(outcome="error", status=getattr(
-                        getattr(exc, "response", None), "status_code", None))
-                    call.done(summary=f"{type(exc).__name__}: {exc}")
-        raise OmsUnavailable(f"GET {path} failed: {type(last).__name__}: {last}")
+                    log.warning("OMS GET %s failed (attempt %d): %r",
+                                path, attempt + 1, exc)
+                    status = getattr(getattr(exc, "response", None),
+                                     "status_code", None)
+                    call.note(outcome="error")
+                    call.done(status=status, summary=_describe_error(exc))
+        raise OmsUnavailable(f"GET {path} failed: {_describe_error(last)}")
 
     @staticmethod
     def _first(rows: Any) -> dict[str, Any] | None:
@@ -296,8 +314,9 @@ class BooklyHttpOMS:
                     return None
                 body = response.json()
             except (httpx.HTTPError, ValueError) as exc:
+                log.warning("OMS PUT %s failed: %r", path, exc)
                 call.note(outcome="error")
-                call.done(summary=f"{type(exc).__name__}: {exc}")
+                call.done(summary=_describe_error(exc))
                 return None
         if not isinstance(body, dict):
             body = {**raw, "status": "cancelled"}
