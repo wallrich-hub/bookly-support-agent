@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import clock, wire
+from . import wire
 from .money import from_minor_units, to_minor_units
 
 STRIPE_API = "https://api.stripe.com/v1"
@@ -265,10 +265,13 @@ class StripeGateway:
                 "metadata[rma]": rma,
                 "metadata[order_id]": order_id,
                 "metadata[issued_by]": "bookly-support-agent",
-                "metadata[issued_at]": clock.now().isoformat(),
+                # No timestamp: every field must be the same on a replay of
+                # this key, or Stripe rejects it. Stripe records `created`.
             },
             # The RMA is the idempotency key. Same "yes please" twice, one refund.
-            idempotency_key=f"bookly-refund-{rma}",
+            # The PaymentIntent is in it too, so a demo reset that seeds a fresh
+            # payment is a new refund rather than a reused key with new params.
+            idempotency_key=f"bookly-refund-{rma}-{pi}",
         )
 
         status = body.get("status", "unknown")

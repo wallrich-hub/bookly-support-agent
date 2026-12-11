@@ -9,6 +9,7 @@ What matters about a refund integration is not the happy path. It is:
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 import httpx
@@ -20,6 +21,7 @@ from app.backend.payments import (LedgerGateway, PaymentError, StripeGateway,
                                   set_gateway)
 from app.memory import Session
 from app.orchestrator import Orchestrator
+from tests.identity import sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -119,6 +121,24 @@ def test_rma_is_the_idempotency_key():
     assert "RMA-XYZ" in seen["idem"]
 
 
+def test_a_replayed_refund_sends_the_identical_request(monkeypatch):
+    """Stripe rejects a reused idempotency key with different parameters, so
+    a replay after a restart (same RMA, same key) must send the same body."""
+    from app.backend import clock
+    sent = []
+
+    def handler(request):
+        sent.append((request.headers.get("idempotency-key"), request.content))
+        return httpx.Response(200, json=refund_response(1800))
+
+    gateway = stub_stripe(handler)
+    gateway.refund(order_id="BK-47110", amount_gbp=18.0, rma="RMA-XYZ")
+    later = clock.now() + timedelta(hours=3)
+    monkeypatch.setattr(clock, "now", lambda: later)
+    gateway.refund(order_id="BK-47110", amount_gbp=18.0, rma="RMA-XYZ")
+    assert sent[0] == sent[1]
+
+
 def test_refund_uses_the_order_s_own_payment_intent_when_present():
     seen = {}
 
@@ -195,7 +215,7 @@ def test_agent_issues_a_real_stripe_refund():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, it was damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     turn = agent.handle(s, "yes please")
 
@@ -217,7 +237,7 @@ def test_payment_failure_never_promises_money_to_the_customer():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, it was damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     turn = agent.handle(s, "yes please")
 
@@ -242,7 +262,7 @@ def test_double_confirmation_refunds_once():
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     agent.handle(s, "yes")
     agent.handle(s, "yes")
@@ -357,9 +377,26 @@ def test_an_oms_carried_payment_flows_all_the_way_through(monkeypatch):
     agent = Orchestrator("mock")
     s = Session()
     agent.handle(s, "I want to return a book, damaged")
-    agent.handle(s, "rich@example.com")
+    sign_in(agent, s, "rich@example.com")
     agent.handle(s, "BK-47110")
     agent.handle(s, "yes")
 
     assert seen["pi"] == "pi_on_the_order"
     assert len(data.REFUNDS) == 1
+
+
+def test_reset_script_fails_when_the_app_refuses_the_reset(monkeypatch):
+    """A refused reset leaves old refunds in the app; the script must not say Ready."""
+    import importlib.util
+    import pathlib
+    import sys
+    path = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "reset_demo.py"
+    spec = importlib.util.spec_from_file_location("reset_demo_under_test", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(sys, "argv", ["reset_demo.py", "--skip-stripe"])
+    monkeypatch.setattr(script, "load_map", lambda: {})
+    monkeypatch.setattr(script, "reset_app", lambda url: False)
+    assert script.main() == 1
+    monkeypatch.setattr(script, "reset_app", lambda url: True)
+    assert script.main() == 0

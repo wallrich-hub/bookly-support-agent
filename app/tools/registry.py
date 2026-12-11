@@ -20,10 +20,12 @@ from ..backend import wire
 
 ORDER_RE = re.compile(r"^BK-\d{5}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+CODE_RE = re.compile(r"^\d{6}$")
 
 VALIDATORS: dict[str, Callable[[Any], bool]] = {
     "order_id": lambda v: bool(ORDER_RE.match(str(v).strip().upper())),
     "email": lambda v: bool(EMAIL_RE.match(str(v).strip())),
+    "code": lambda v: bool(CODE_RE.match("".join(str(v).split()))),
 }
 
 # Human-readable prompts the model is told to use when a slot is missing.
@@ -32,6 +34,7 @@ SLOT_PROMPTS = {
     "email": "the email address on the order",
     "sku": "which item from the order",
     "reason": "the reason for the return",
+    "code": "the 6-digit code we just emailed",
 }
 
 

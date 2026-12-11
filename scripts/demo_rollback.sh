@@ -22,7 +22,8 @@ git fetch origin --tags --quiet
 git push --force origin demo-baseline:refs/heads/stage
 
 # 4. Reset the running "before" app
-curl -fsS -X POST http://127.0.0.1:8000/api/admin/reset >/dev/null \
+curl -fsS -X POST -H "Authorization: Bearer ${BOOKLY_OPERATOR_TOKEN:-}" \
+  http://127.0.0.1:8000/api/admin/reset >/dev/null \
   && echo "App reset" || echo "App not running on 8000, restart uvicorn"
 
 echo "Done. Archive agents in Cursor, cancel the Linear issue, post run N+1."

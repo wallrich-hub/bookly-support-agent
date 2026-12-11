@@ -184,7 +184,7 @@ def check_app() -> None:
     on_file = body.get("payments_on_file", 0)
     if body["payments"] == "stripe" and not on_file:
         flag(BAD, "the app holds NO payment ids. It was started before seeding — "
-                  "restart it, or POST /api/admin/reset")
+                  "restart it, or run scripts/reset_demo.py")
     elif body["payments"] == "stripe":
         flag(OK, f"{on_file} payment id(s) loaded")
 

@@ -156,3 +156,15 @@ FEEDBACK: dict[str, dict] = {}
 # test cannot change BK-48307 for the next, and so the reset endpoint can
 # put the demo back without rewriting the catalogue.
 CANCELLATIONS: dict[str, dict] = {}
+
+# Audit entries moved aside by a demo reset. Append-only: a reset files the
+# live log here and never deletes it.
+AUDIT_ARCHIVE: list[dict] = []
+
+# Pending one-time identity codes, by (chat, normalised email). Only a keyed digest of
+# the code is held; the plaintext exists only in the mocked mailbox below.
+VERIFICATION_CODES: dict[tuple[str, str], dict] = {}
+VERIFICATION_SENDS: dict[str, list[float]] = {}
+# The mocked email channel: what Bookly would have sent to a customer's inbox.
+# Operator-only (GET /api/admin/outbox); never returned to the chat.
+OUTBOX: list[dict] = []

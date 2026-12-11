@@ -13,13 +13,18 @@ intent-shaped tool layer that the model is actually allowed to call.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import secrets
+import threading
+import time
 import uuid
 from datetime import datetime, timezone  # noqa: F401  (audit timestamps)
 from typing import Any
 
-from . import data
+from . import data, wire
 from .oms import OmsUnavailable, get_oms
 from .payments import PaymentError, get_gateway  # noqa: F401
+from ..policy import engine
 
 
 def _audit(action: str, payload: dict[str, Any], result: str) -> None:
@@ -33,6 +38,23 @@ def _audit(action: str, payload: dict[str, Any], result: str) -> None:
     )
 
 
+def archive_audit_log(reason: str) -> int:
+    """File the live audit log in AUDIT_ARCHIVE and start a fresh one.
+
+    Nothing is deleted. The fresh log opens with an entry saying why, so a
+    reset is itself on the record.
+    """
+    entries = list(data.AUDIT_LOG)
+    data.AUDIT_ARCHIVE.append({
+        "archived_at": datetime.now(timezone.utc).isoformat(),
+        "reason": reason,
+        "entries": entries,
+    })
+    data.AUDIT_LOG.clear()
+    _audit("archive_audit_log", {"reason": reason, "entries": len(entries)}, "archived")
+    return len(entries)
+
+
 def _ok(payload: Any) -> dict[str, Any]:
     return {"ok": True, "data": payload}
 
@@ -42,6 +64,108 @@ def _err(code: str, message: str) -> dict[str, Any]:
 
 
 # --- Identity --------------------------------------------------------------
+
+
+VERIFICATION_TTL_SECONDS = 600
+MAX_CODE_SENDS = 5               # per address, per SEND_WINDOW_SECONDS
+SEND_WINDOW_SECONDS = 900
+MAX_PENDING_VERIFICATIONS = 10_000
+_CODE_KEY = secrets.token_bytes(32)
+_VERIFY_LOCK = threading.Lock()
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _code_digest(email: str, code: str) -> str:
+    return hmac.new(_CODE_KEY, f"{email}|{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def send_verification_code(email: str, chat_id: str) -> dict[str, Any]:
+    """POST /v1/auth/verification-code
+
+    Emails a one-time code to the account on this address. Returns the same
+    shape whether or not an account exists, and records a pending entry
+    either way, so the code step cannot be used to enumerate accounts.
+
+    The pending code belongs to the chat that asked for it: another chat
+    giving the same address gets its own code and cannot spend, replace or
+    lock out this one.
+    """
+    addr = (email or "").strip().lower()
+    since = wire.mark()
+    customer = get_oms().get_customer_by_email(addr)
+    # The trace panel is shown to whoever is typing: it must not say either.
+    wire.conceal(since, "looked up")
+    now = _now()
+    with _VERIFY_LOCK:
+        _sweep_verification_state(now)
+        sends = [t for t in data.VERIFICATION_SENDS.get(addr, [])
+                 if now - t < SEND_WINDOW_SECONDS]
+        if len(sends) >= MAX_CODE_SENDS:
+            data.VERIFICATION_SENDS[addr] = sends
+            result = "throttled"
+        else:
+            sends.append(now)
+            data.VERIFICATION_SENDS[addr] = sends
+            code = f"{secrets.randbelow(10**6):06d}"
+            data.VERIFICATION_CODES[(chat_id, addr)] = {
+                "customer_id": customer["customer_id"] if customer else None,
+                "code_digest": _code_digest(addr, code) if customer else None,
+                "expires_at": now + VERIFICATION_TTL_SECONDS,
+                "attempts": 0,
+            }
+            if customer:
+                data.OUTBOX.append({
+                    "to": customer["email"],
+                    "kind": "verification_code",
+                    "code": code,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                })
+            result = "sent_if_exists"
+    _audit("send_verification_code", {"email": addr}, result)
+    return _ok({"sent": True, "expires_minutes": VERIFICATION_TTL_SECONDS // 60})
+
+
+def _sweep_verification_state(now: float) -> None:
+    """Drop expired codes and stale send counters, then hold both to a cap.
+
+    Callers can name any address, so neither store may grow without bound.
+    """
+    for key in [k for k, r in data.VERIFICATION_CODES.items() if now > r["expires_at"]]:
+        del data.VERIFICATION_CODES[key]
+    for addr in [a for a, ts in data.VERIFICATION_SENDS.items()
+                 if not any(now - t < SEND_WINDOW_SECONDS for t in ts)]:
+        del data.VERIFICATION_SENDS[addr]
+    for store in (data.VERIFICATION_CODES, data.VERIFICATION_SENDS):
+        while len(store) >= MAX_PENDING_VERIFICATIONS:
+            del store[next(iter(store))]          # oldest first
+
+
+def check_verification_code(email: str, code: str, chat_id: str) -> dict[str, Any]:
+    """POST /v1/auth/verification-code/check  (one use per code)"""
+    addr = (email or "").strip().lower()
+    supplied = "".join(str(code or "").split())
+    with _VERIFY_LOCK:
+        key = (chat_id, addr)
+        record = data.VERIFICATION_CODES.get(key)
+        matches = bool(record and record.get("code_digest") and hmac.compare_digest(
+            record["code_digest"], _code_digest(addr, supplied)))
+        decision = engine.evaluate_verification(record, matches, _now())
+        if decision.allowed or decision.code == "code_expired":
+            data.VERIFICATION_CODES.pop(key, None)
+        elif decision.code == "code_mismatch":
+            record["attempts"] = record.get("attempts", 0) + 1
+    if not decision.allowed:
+        _audit("check_verification_code", {"email": addr}, decision.code)
+        return _err(decision.code, decision.reason)
+    customer = get_oms().get_customer_by_email(addr)
+    if not customer or customer["customer_id"] != decision.facts["customer_id"]:
+        _audit("check_verification_code", {"email": addr}, "customer_changed")
+        return _err("code_mismatch", "That code did not match.")
+    _audit("check_verification_code", {"email": addr}, "verified")
+    return _ok(customer)
 
 
 def get_customer_by_email(email: str) -> dict[str, Any]:
@@ -115,24 +239,43 @@ def _idem(*parts: str) -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
+_RETURNS_LOCK = threading.Lock()
+_REFUND_LOCKS: dict[str, threading.Lock] = {}
+_REFUND_LOCKS_GUARD = threading.Lock()
+
+
+def _refund_lock(rma: str) -> threading.Lock:
+    with _REFUND_LOCKS_GUARD:
+        return _REFUND_LOCKS.setdefault(rma, threading.Lock())
+
+
 def create_return(order_id: str, sku: str, reason: str) -> dict[str, Any]:
-    """POST /v1/returns  (idempotent on order_id+sku)"""
-    key = _idem(order_id, sku)
-    if key in data.RETURNS:
-        _audit("create_return", {"order_id": order_id, "sku": sku}, "replayed")
-        return _ok({**data.RETURNS[key], "replayed": True})
-    rma = f"RMA-{uuid.uuid4().hex[:6].upper()}"
-    record = {
-        "rma": rma,
-        "order_id": order_id,
-        "sku": sku,
-        "reason": reason,
-        "status": "awaiting_shipment",
-        "label_url": f"https://bookly.example/labels/{rma}.pdf",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    data.RETURNS[key] = record
-    _audit("create_return", {"order_id": order_id, "sku": sku, "reason": reason}, rma)
+    """POST /v1/returns  (idempotent on order_id + canonical sku)
+
+    One return per order line. The key and the RMA are both derived from the
+    order and the normalised SKU, so "978-0571366897" and "9780571366897" are
+    the same return, and two sessions racing for it get the same RMA - which
+    is the refund's idempotency key.
+    """
+    order_key = (order_id or "").strip().upper()
+    canonical = engine.normalise_sku(sku)
+    key = _idem(order_key, canonical)
+    with _RETURNS_LOCK:
+        if key in data.RETURNS:
+            _audit("create_return", {"order_id": order_key, "sku": sku}, "replayed")
+            return _ok({**data.RETURNS[key], "replayed": True})
+        rma = f"RMA-{_idem('rma', order_key, canonical)[:10].upper()}"
+        record = {
+            "rma": rma,
+            "order_id": order_key,
+            "sku": sku,
+            "reason": reason,
+            "status": "awaiting_shipment",
+            "label_url": f"https://bookly.example/labels/{rma}.pdf",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        data.RETURNS[key] = record
+    _audit("create_return", {"order_id": order_key, "sku": sku, "reason": reason}, rma)
     return _ok(record)
 
 
@@ -145,31 +288,34 @@ def issue_refund(order_id: str, amount_gbp: float, rma: str,
     idempotency key, so a replay that gets past us (different process, restarted
     server) still cannot double-refund. Belt and braces on the irreversible step.
     """
-    if rma in data.REFUNDS:
-        _audit("issue_refund", {"rma": rma}, "replayed")
-        return _ok({**data.REFUNDS[rma], "replayed": True})
+    # Held across the check, the gateway call and the insert, so two sessions
+    # with the same RMA cannot both get past the local check.
+    with _refund_lock(rma):
+        if rma in data.REFUNDS:
+            _audit("issue_refund", {"rma": rma}, "replayed")
+            return _ok({**data.REFUNDS[rma], "replayed": True})
 
-    try:
-        result = get_gateway().refund(
-            order_id=order_id, amount_gbp=amount_gbp, rma=rma,
-            payment_intent_id=payment_intent_id,
-        )
-    except PaymentError as exc:
-        # Never fabricate a refund record for money that did not move.
-        _audit("issue_refund", {"order_id": order_id, "rma": rma}, f"failed: {exc}")
-        return _err("refund_failed", str(exc))
+        try:
+            result = get_gateway().refund(
+                order_id=order_id, amount_gbp=amount_gbp, rma=rma,
+                payment_intent_id=payment_intent_id,
+            )
+        except PaymentError as exc:
+            # Never fabricate a refund record for money that did not move.
+            _audit("issue_refund", {"order_id": order_id, "rma": rma}, f"failed: {exc}")
+            return _err("refund_failed", str(exc))
 
-    record = {
-        **result,
-        "order_id": order_id,
-        "rma": rma,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    data.REFUNDS[rma] = record
-    _audit("issue_refund",
-           {"order_id": order_id, "amount_gbp": amount_gbp, "provider": result["provider"]},
-           record["refund_id"])
-    return _ok(record)
+        record = {
+            **result,
+            "order_id": order_id,
+            "rma": rma,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        data.REFUNDS[rma] = record
+        _audit("issue_refund",
+               {"order_id": order_id, "amount_gbp": amount_gbp, "provider": result["provider"]},
+               record["refund_id"])
+        return _ok(record)
 
 
 # --- Account ---------------------------------------------------------------

@@ -121,12 +121,17 @@ def new_payments(key: str, orders: list[str]) -> dict[str, str]:
 def reset_app(app_url: str) -> bool:
     """Clear the server's in-process ledgers and make it re-read the payment map."""
     try:
-        r = httpx.post(f"{app_url.rstrip('/')}/api/admin/reset", timeout=10.0)
+        token = os.environ.get("BOOKLY_OPERATOR_TOKEN", "")
+        r = httpx.post(f"{app_url.rstrip('/')}/api/admin/reset", timeout=10.0,
+                       headers={"Authorization": f"Bearer {token}"})
     except httpx.HTTPError as exc:
         print(f"  · app not reachable at {app_url} ({type(exc).__name__}) — "
               "restart it manually if it is running")
         return False
 
+    if r.status_code == 401:
+        print("  ✗ reset refused: set BOOKLY_OPERATOR_TOKEN to the app's operator token.")
+        return False
     if r.status_code == 404:
         print("  ✗ reset endpoint is disabled. Start the app with "
               "BOOKLY_DEMO_RESET=1 to enable it.")
@@ -251,7 +256,10 @@ def main() -> int:
     # 3. the running app
     if args.app:
         print("App state")
-        reset_app(args.app)
+        if not reset_app(args.app):
+            print("\nNot ready: the app still holds the old refunds and returns. "
+                  "Fix the step above, then rerun.")
+            return 1
         print()
 
     print("Ready. Run through the demo again from the top.")
