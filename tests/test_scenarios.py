@@ -1192,7 +1192,8 @@ def test_return_questions_still_find_the_returns_passage():
     for q in ("What is your return policy?", "What is the return window?"):
         assert kb.search(q)[0]["id"] == "KB-RET-01", q
     for q in ("how do I verify my account",
-              "Do I have to verify my account to discuss a refund?"):
+              "Do I have to verify my account to discuss a refund?",
+              "How do I confirm who I am?", "Why do I need to confirm who I am?"):
         assert kb.search(q)[0]["id"] == "KB-ACC-02", q
 
 
