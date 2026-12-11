@@ -163,7 +163,7 @@ def _get_order_status(session, order_id: str) -> dict[str, Any]:
     return out
 
 
-def _policy_profile(session) -> dict[str, Any]:
+def _policy_profile(session, order_id: str, sku: str) -> dict[str, Any]:
     """The customer as the policy engine must see them right now.
 
     session.profile is loaded once at identification, so its refund count
@@ -173,7 +173,8 @@ def _policy_profile(session) -> dict[str, Any]:
     stored = int(profile.get("refund_count_90d", 0) or 0)
     customer_id = session.verified.get("customer_id")
     profile["refund_count_90d"] = stored + (
-        api.recent_return_refunds(customer_id) if customer_id else 0
+        api.recent_return_refunds(customer_id, order_id=order_id, sku=sku)
+        if customer_id else 0
     )
     return profile
 
@@ -186,7 +187,7 @@ def _check_return_eligibility(session, order_id: str, sku: str) -> dict[str, Any
     if order["customer_id"] != session.verified.get("customer_id"):
         return {"status": "forbidden", "prompt": "Not this customer's order. Do not proceed."}
 
-    decision = engine.evaluate_return(order, _policy_profile(session), sku)
+    decision = engine.evaluate_return(order, _policy_profile(session, order_id, sku), sku)
     session.verify(
         eligibility_code=decision.code,
         eligibility_order=order_id,
@@ -229,7 +230,7 @@ def _create_return(session, order_id: str, sku: str, reason: str) -> dict[str, A
     if order["customer_id"] != session.verified.get("customer_id"):
         return {"status": "forbidden"}
 
-    decision = engine.evaluate_return(order, _policy_profile(session), sku)
+    decision = engine.evaluate_return(order, _policy_profile(session, order_id, sku), sku)
     if not decision.allowed:
         return {
             "status": "blocked",

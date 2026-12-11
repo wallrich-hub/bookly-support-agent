@@ -176,16 +176,23 @@ def issue_refund(order_id: str, amount_gbp: float, rma: str,
     return _ok(record)
 
 
-def recent_return_refunds(customer_id: str, days: int = 90) -> int:
+def recent_return_refunds(customer_id: str, days: int = 90,
+                          order_id: str | None = None,
+                          sku: str | None = None) -> int:
     """Return refunds this process has issued to `customer_id` in the window.
 
     The customer record's refund_count_90d is a snapshot taken when it was
-    loaded; refunds issued since then live only in this ledger.
+    loaded; refunds issued since then live only in this ledger. A refund
+    already issued for (`order_id`, `sku`) is left out: a retry of that
+    return replays it rather than adding a new one.
     """
+    existing = data.RETURNS.get(_idem(order_id, sku)) if order_id and sku else None
+    replay_rma = existing["rma"] if existing else None
     return sum(
         1 for r in data.REFUNDS.values()
         if r.get("customer_id") == customer_id
         and r.get("kind") == "return"
+        and r.get("rma") != replay_rma
         and clock.days_since(r["created_at"]) <= days
     )
 

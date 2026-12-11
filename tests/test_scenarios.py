@@ -881,6 +881,12 @@ def test_refunds_issued_here_count_toward_the_abuse_threshold(agent, monkeypatch
         assert res["status"] == "ok" and res["refund"], order_id
     assert len(data.REFUNDS) == 3
 
+    order_id, sku = orders[2]
+    retry = agent.registry.execute(
+        "create_return", {"order_id": order_id, "sku": sku, "reason": "unwanted"}, s)
+    assert retry["status"] == "ok" and retry["refund"], "a retry replays the third refund"
+    assert len(data.REFUNDS) == 3
+
     fresh = _rich()
     order_id, sku = orders[3]
     check = agent.registry.execute(
