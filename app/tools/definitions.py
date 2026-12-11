@@ -163,6 +163,21 @@ def _get_order_status(session, order_id: str) -> dict[str, Any]:
     return out
 
 
+def _policy_profile(session) -> dict[str, Any]:
+    """The customer as the policy engine must see them right now.
+
+    session.profile is loaded once at identification, so its refund count
+    misses refunds issued since. Add those from the refunds ledger.
+    """
+    profile = dict(session.profile)
+    stored = int(profile.get("refund_count_90d", 0) or 0)
+    customer_id = session.verified.get("customer_id")
+    profile["refund_count_90d"] = stored + (
+        api.recent_return_refunds(customer_id) if customer_id else 0
+    )
+    return profile
+
+
 def _check_return_eligibility(session, order_id: str, sku: str) -> dict[str, Any]:
     order_res = api.get_order(order_id)
     if not order_res["ok"]:
@@ -171,7 +186,7 @@ def _check_return_eligibility(session, order_id: str, sku: str) -> dict[str, Any
     if order["customer_id"] != session.verified.get("customer_id"):
         return {"status": "forbidden", "prompt": "Not this customer's order. Do not proceed."}
 
-    decision = engine.evaluate_return(order, session.profile, sku)
+    decision = engine.evaluate_return(order, _policy_profile(session), sku)
     session.verify(
         eligibility_code=decision.code,
         eligibility_order=order_id,
@@ -214,7 +229,7 @@ def _create_return(session, order_id: str, sku: str, reason: str) -> dict[str, A
     if order["customer_id"] != session.verified.get("customer_id"):
         return {"status": "forbidden"}
 
-    decision = engine.evaluate_return(order, session.profile, sku)
+    decision = engine.evaluate_return(order, _policy_profile(session), sku)
     if not decision.allowed:
         return {
             "status": "blocked",
@@ -230,7 +245,8 @@ def _create_return(session, order_id: str, sku: str, reason: str) -> dict[str, A
                "return_status": ret["status"]}
     if auth.allowed:
         res = api.issue_refund(order_id, refund_amount, ret["rma"],
-                               payment_intent_id=order.get("payment_intent_id"))
+                               payment_intent_id=order.get("payment_intent_id"),
+                               customer_id=order["customer_id"], kind="return")
         if not res["ok"]:
             # The return exists, the money did not move. Say exactly that. The
             # worst outcome here is promising a refund that never arrives.
@@ -420,6 +436,8 @@ def _cancel_order(session, customer_id: str, order_id: str | None = None, **_ext
         amount,
         f"CANCEL-{order['order_id']}",
         payment_intent_id=order.get("payment_intent_id"),
+        customer_id=order["customer_id"],
+        kind="cancellation",
     )
     if not res["ok"]:
         return {

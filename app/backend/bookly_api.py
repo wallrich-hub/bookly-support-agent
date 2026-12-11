@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone  # noqa: F401  (audit timestamps)
 from typing import Any
 
-from . import data
+from . import clock, data
 from .oms import OmsUnavailable, get_oms
 from .payments import PaymentError, get_gateway  # noqa: F401
 
@@ -137,7 +137,9 @@ def create_return(order_id: str, sku: str, reason: str) -> dict[str, Any]:
 
 
 def issue_refund(order_id: str, amount_gbp: float, rma: str,
-                 payment_intent_id: str | None = None) -> dict[str, Any]:
+                 payment_intent_id: str | None = None,
+                 customer_id: str | None = None,
+                 kind: str = "return") -> dict[str, Any]:
     """Move the money, through whichever gateway is configured.
 
     Two layers of idempotency, deliberately. The local check short-circuits a
@@ -163,6 +165,8 @@ def issue_refund(order_id: str, amount_gbp: float, rma: str,
         **result,
         "order_id": order_id,
         "rma": rma,
+        "customer_id": customer_id,
+        "kind": kind,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     data.REFUNDS[rma] = record
@@ -170,6 +174,20 @@ def issue_refund(order_id: str, amount_gbp: float, rma: str,
            {"order_id": order_id, "amount_gbp": amount_gbp, "provider": result["provider"]},
            record["refund_id"])
     return _ok(record)
+
+
+def recent_return_refunds(customer_id: str, days: int = 90) -> int:
+    """Return refunds this process has issued to `customer_id` in the window.
+
+    The customer record's refund_count_90d is a snapshot taken when it was
+    loaded; refunds issued since then live only in this ledger.
+    """
+    return sum(
+        1 for r in data.REFUNDS.values()
+        if r.get("customer_id") == customer_id
+        and r.get("kind") == "return"
+        and clock.days_since(r["created_at"]) <= days
+    )
 
 
 # --- Account ---------------------------------------------------------------
