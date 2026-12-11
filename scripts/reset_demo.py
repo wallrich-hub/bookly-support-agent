@@ -256,7 +256,10 @@ def main() -> int:
     # 3. the running app
     if args.app:
         print("App state")
-        reset_app(args.app)
+        if not reset_app(args.app):
+            print("\nNot ready: the app still holds the old refunds and returns. "
+                  "Fix the step above, then rerun.")
+            return 1
         print()
 
     print("Ready. Run through the demo again from the top.")

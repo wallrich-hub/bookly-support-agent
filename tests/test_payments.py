@@ -383,3 +383,20 @@ def test_an_oms_carried_payment_flows_all_the_way_through(monkeypatch):
 
     assert seen["pi"] == "pi_on_the_order"
     assert len(data.REFUNDS) == 1
+
+
+def test_reset_script_fails_when_the_app_refuses_the_reset(monkeypatch):
+    """A refused reset leaves old refunds in the app; the script must not say Ready."""
+    import importlib.util
+    import pathlib
+    import sys
+    path = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "reset_demo.py"
+    spec = importlib.util.spec_from_file_location("reset_demo_under_test", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(sys, "argv", ["reset_demo.py", "--skip-stripe"])
+    monkeypatch.setattr(script, "load_map", lambda: {})
+    monkeypatch.setattr(script, "reset_app", lambda url: False)
+    assert script.main() == 1
+    monkeypatch.setattr(script, "reset_app", lambda url: True)
+    assert script.main() == 0
