@@ -9,6 +9,7 @@ What matters about a refund integration is not the happy path. It is:
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 import httpx
@@ -118,6 +119,24 @@ def test_rma_is_the_idempotency_key():
 
     stub_stripe(handler).refund(order_id="BK-47110", amount_gbp=18.0, rma="RMA-XYZ")
     assert "RMA-XYZ" in seen["idem"]
+
+
+def test_a_replayed_refund_sends_the_identical_request(monkeypatch):
+    """Stripe rejects a reused idempotency key with different parameters, so
+    a replay after a restart (same RMA, same key) must send the same body."""
+    from app.backend import clock
+    sent = []
+
+    def handler(request):
+        sent.append((request.headers.get("idempotency-key"), request.content))
+        return httpx.Response(200, json=refund_response(1800))
+
+    gateway = stub_stripe(handler)
+    gateway.refund(order_id="BK-47110", amount_gbp=18.0, rma="RMA-XYZ")
+    later = clock.now() + timedelta(hours=3)
+    monkeypatch.setattr(clock, "now", lambda: later)
+    gateway.refund(order_id="BK-47110", amount_gbp=18.0, rma="RMA-XYZ")
+    assert sent[0] == sent[1]
 
 
 def test_refund_uses_the_order_s_own_payment_intent_when_present():
