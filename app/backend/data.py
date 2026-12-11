@@ -161,9 +161,9 @@ CANCELLATIONS: dict[str, dict] = {}
 # live log here and never deletes it.
 AUDIT_ARCHIVE: list[dict] = []
 
-# Pending one-time identity codes, by normalised email. Only a keyed digest of
+# Pending one-time identity codes, by (chat, normalised email). Only a keyed digest of
 # the code is held; the plaintext exists only in the mocked mailbox below.
-VERIFICATION_CODES: dict[str, dict] = {}
+VERIFICATION_CODES: dict[tuple[str, str], dict] = {}
 VERIFICATION_SENDS: dict[str, list[float]] = {}
 # The mocked email channel: what Bookly would have sent to a customer's inbox.
 # Operator-only (GET /api/admin/outbox); never returned to the chat.

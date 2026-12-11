@@ -1018,6 +1018,34 @@ def test_an_expired_code_does_not_verify(agent, monkeypatch):
     assert not s.verified.get("customer_id")
 
 
+def test_another_chat_cannot_spend_replace_or_lock_out_a_code(agent):
+    victim, attacker = Session(), Session()
+    agent.registry.execute("identify_customer", {"email": "rich@example.com"}, victim)
+    code = latest_code("rich@example.com")
+
+    agent.registry.execute("identify_customer", {"email": "rich@example.com"}, attacker)
+    for guess in range(engine.MAX_CODE_ATTEMPTS + 1):
+        agent.registry.execute("verify_customer_code", {"code": f"{guess:06d}"}, attacker)
+    assert agent.registry.execute("verify_customer_code", {"code": code}, attacker)["status"] == "invalid_code"
+
+    assert agent.registry.execute("verify_customer_code", {"code": code}, victim)["status"] == "ok"
+    assert victim.verified["customer_id"] == "cus_1001"
+    assert not attacker.verified.get("customer_id")
+
+
+def test_verification_state_is_bounded(monkeypatch):
+    from app.backend import bookly_api
+    monkeypatch.setattr(bookly_api, "MAX_PENDING_VERIFICATIONS", 20)
+    for i in range(100):
+        bookly_api.send_verification_code(f"nobody{i}@nowhere.example", f"chat{i}")
+    assert len(data.VERIFICATION_CODES) <= 20 and len(data.VERIFICATION_SENDS) <= 20
+
+    later = bookly_api._now() + bookly_api.SEND_WINDOW_SECONDS + 1
+    monkeypatch.setattr(bookly_api, "_now", lambda: later)
+    bookly_api.send_verification_code("one@nowhere.example", "chat")
+    assert len(data.VERIFICATION_CODES) == 1 and len(data.VERIFICATION_SENDS) == 1
+
+
 def test_a_code_without_an_email_first_does_nothing(agent):
     s = Session()
     result = agent.registry.execute("verify_customer_code", {"code": "123456"}, s)

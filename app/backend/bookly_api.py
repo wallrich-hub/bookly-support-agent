@@ -69,6 +69,7 @@ def _err(code: str, message: str) -> dict[str, Any]:
 VERIFICATION_TTL_SECONDS = 600
 MAX_CODE_SENDS = 5               # per address, per SEND_WINDOW_SECONDS
 SEND_WINDOW_SECONDS = 900
+MAX_PENDING_VERIFICATIONS = 10_000
 _CODE_KEY = secrets.token_bytes(32)
 _VERIFY_LOCK = threading.Lock()
 
@@ -81,12 +82,16 @@ def _code_digest(email: str, code: str) -> str:
     return hmac.new(_CODE_KEY, f"{email}|{code}".encode(), hashlib.sha256).hexdigest()
 
 
-def send_verification_code(email: str) -> dict[str, Any]:
+def send_verification_code(email: str, chat_id: str) -> dict[str, Any]:
     """POST /v1/auth/verification-code
 
     Emails a one-time code to the account on this address. Returns the same
     shape whether or not an account exists, and records a pending entry
     either way, so the code step cannot be used to enumerate accounts.
+
+    The pending code belongs to the chat that asked for it: another chat
+    giving the same address gets its own code and cannot spend, replace or
+    lock out this one.
     """
     addr = (email or "").strip().lower()
     since = wire.mark()
@@ -95,6 +100,7 @@ def send_verification_code(email: str) -> dict[str, Any]:
     wire.conceal(since, "looked up")
     now = _now()
     with _VERIFY_LOCK:
+        _sweep_verification_state(now)
         sends = [t for t in data.VERIFICATION_SENDS.get(addr, [])
                  if now - t < SEND_WINDOW_SECONDS]
         if len(sends) >= MAX_CODE_SENDS:
@@ -104,7 +110,7 @@ def send_verification_code(email: str) -> dict[str, Any]:
             sends.append(now)
             data.VERIFICATION_SENDS[addr] = sends
             code = f"{secrets.randbelow(10**6):06d}"
-            data.VERIFICATION_CODES[addr] = {
+            data.VERIFICATION_CODES[(chat_id, addr)] = {
                 "customer_id": customer["customer_id"] if customer else None,
                 "code_digest": _code_digest(addr, code) if customer else None,
                 "expires_at": now + VERIFICATION_TTL_SECONDS,
@@ -122,17 +128,33 @@ def send_verification_code(email: str) -> dict[str, Any]:
     return _ok({"sent": True, "expires_minutes": VERIFICATION_TTL_SECONDS // 60})
 
 
-def check_verification_code(email: str, code: str) -> dict[str, Any]:
+def _sweep_verification_state(now: float) -> None:
+    """Drop expired codes and stale send counters, then hold both to a cap.
+
+    Callers can name any address, so neither store may grow without bound.
+    """
+    for key in [k for k, r in data.VERIFICATION_CODES.items() if now > r["expires_at"]]:
+        del data.VERIFICATION_CODES[key]
+    for addr in [a for a, ts in data.VERIFICATION_SENDS.items()
+                 if not any(now - t < SEND_WINDOW_SECONDS for t in ts)]:
+        del data.VERIFICATION_SENDS[addr]
+    for store in (data.VERIFICATION_CODES, data.VERIFICATION_SENDS):
+        while len(store) >= MAX_PENDING_VERIFICATIONS:
+            del store[next(iter(store))]          # oldest first
+
+
+def check_verification_code(email: str, code: str, chat_id: str) -> dict[str, Any]:
     """POST /v1/auth/verification-code/check  (one use per code)"""
     addr = (email or "").strip().lower()
     supplied = "".join(str(code or "").split())
     with _VERIFY_LOCK:
-        record = data.VERIFICATION_CODES.get(addr)
+        key = (chat_id, addr)
+        record = data.VERIFICATION_CODES.get(key)
         matches = bool(record and record.get("code_digest") and hmac.compare_digest(
             record["code_digest"], _code_digest(addr, supplied)))
         decision = engine.evaluate_verification(record, matches, _now())
         if decision.allowed or decision.code == "code_expired":
-            data.VERIFICATION_CODES.pop(addr, None)
+            data.VERIFICATION_CODES.pop(key, None)
         elif decision.code == "code_mismatch":
             record["attempts"] = record.get("attempts", 0) + 1
     if not decision.allowed:

@@ -95,7 +95,7 @@ def _identify_customer(session, email: str) -> dict[str, Any]:
     session.verified.clear()
     session.profile = {}
     session.pending_identity = addr
-    api.send_verification_code(addr)
+    api.send_verification_code(addr, session.session_id)
     return {"status": "code_sent", "prompt": _CODE_SENT_PROMPT}
 
 
@@ -107,7 +107,7 @@ def _verify_customer_code(session, code: str) -> dict[str, Any]:
             "missing": ["email"],
             "prompt": "No code has been sent in this chat. Ask for the email address on the account.",
         }
-    res = api.check_verification_code(addr, code)
+    res = api.check_verification_code(addr, code, session.session_id)
     if not res["ok"]:
         if res["error"]["code"] == "code_mismatch":
             prompt = ("That code did not match. Ask them to check the most recent "
