@@ -1191,7 +1191,9 @@ def test_return_questions_still_find_the_returns_passage():
     from app.backend import kb
     for q in ("What is your return policy?", "What is the return window?"):
         assert kb.search(q)[0]["id"] == "KB-RET-01", q
-    assert kb.search("how do I verify my account")[0]["id"] == "KB-ACC-02"
+    for q in ("how do I verify my account",
+              "Do I have to verify my account to discuss a refund?"):
+        assert kb.search(q)[0]["id"] == "KB-ACC-02", q
 
 
 def test_a_thumb_from_an_expired_session_cannot_rate_a_new_reply(agent):
