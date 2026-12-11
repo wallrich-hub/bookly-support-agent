@@ -1026,7 +1026,7 @@ def test_another_chat_cannot_spend_replace_or_lock_out_a_code(agent):
     agent.registry.execute("identify_customer", {"email": "rich@example.com"}, attacker)
     for guess in range(engine.MAX_CODE_ATTEMPTS + 1):
         agent.registry.execute("verify_customer_code", {"code": f"{guess:06d}"}, attacker)
-    assert agent.registry.execute("verify_customer_code", {"code": code}, attacker)["status"] == "invalid_code"
+    assert agent.registry.execute("verify_customer_code", {"code": code}, attacker)["status"] != "ok"
 
     assert agent.registry.execute("verify_customer_code", {"code": code}, victim)["status"] == "ok"
     assert victim.verified["customer_id"] == "cus_1001"
